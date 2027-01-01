@@ -110,7 +110,7 @@ public class MainHook implements IXposedHookLoadPackage {
                             Integer intent = builder.get(CaptureRequest.CONTROL_CAPTURE_INTENT);
                             Integer stab = builder.get(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE);
 
-                            boolean isVideo = (intent != null && intent == CaptureRequest.CONTROL_CAPTURE_INTENT_RECORD)
+                            boolean isVideo = (intent != null && intent == CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD)
                                     || (stab != null && stab == CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON);
 
                             if (!isVideo) return;
