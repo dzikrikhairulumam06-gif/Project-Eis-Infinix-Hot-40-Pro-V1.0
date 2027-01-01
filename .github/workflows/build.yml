@@ -10,6 +10,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ANDROID_SDK_ROOT: /home/runner/android-sdk
+    defaults:
+      run:
+        working-directory: MTK-EIS-Fix
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -21,6 +24,7 @@ jobs:
           java-version: '17'
 
       - name: Download Android command-line tools
+        working-directory: .
         run: |
           mkdir -p "$ANDROID_SDK_ROOT/cmdline-tools"
           cd "$ANDROID_SDK_ROOT/cmdline-tools"
@@ -30,6 +34,7 @@ jobs:
           rm tools.zip
 
       - name: Install SDK platform, platform-tools, build-tools
+        working-directory: .
         run: |
           export PATH="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$PATH"
           yes | sdkmanager --sdk_root="$ANDROID_SDK_ROOT" --licenses
@@ -51,4 +56,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MTK-EIS-Fix-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: MTK-EIS-Fix/app/build/outputs/apk/debug/*.apk
