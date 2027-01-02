@@ -1,6 +1,11 @@
 package com.dzikri.mtkeisfix;
 
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.params.SessionConfiguration;
+import android.os.Build;
+
+import java.util.List;
+
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -9,64 +14,222 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class MainHook implements IXposedHookLoadPackage {
 
-    private static final String TAG = "[MTK-EIS-Fix] ";
+    private static final String TAG = "[MtkCamOpt] ";
 
-    // Vendor Keys untuk MediaTek & Transsion (X6837 / Helio G99)
-    private static final CaptureRequest.Key<int[]> KEY_MTK_EIS =
-            new CaptureRequest.Key<>("com.mediatek.eisfeature.eismode", int[].class);
+    // Sakelar fitur (ubah ke true/false sesuai hasil tes di HP)
+    private static final boolean ENABLE_EIS = true;
+    private static final boolean ENABLE_ISP_QUALITY = true;
+    private static final boolean ENABLE_3DNR = true;
+    private static final boolean ENABLE_STD_HQ_FILTERS = true;
 
-    private static final CaptureRequest.Key<int[]> KEY_TRANS_ANTIVIDEO =
-            new CaptureRequest.Key<>("com.transsion.antivideoMode", int[].class);
+    // Fitur eksperimental (default false supaya aman dari crash/drop FPS)
+    private static final boolean ENABLE_HDR_MODE = false;
+    private static final boolean ENABLE_MFB_MODE = false;
 
-    private static final CaptureRequest.Key<int[]> KEY_TRANS_DENOISE =
-            new CaptureRequest.Key<>("com.transsion.denoiseMode", int[].class);
+    // Vendor tag dari dumpsys Infinix Hot 40 Pro (X6837)
+    private static final String KEY_MTK_EIS_MODE = "com.mediatek.eisfeature.eismode";
+    private static final String KEY_MTK_PREVIEW_EIS = "com.mediatek.eisfeature.previeweis";
+    private static final String KEY_TRANSSION_EIS_EIQ = "com.transsion.enableEisEiqMode";
+    private static final String KEY_TRANSSION_ANTIVIDEO = "com.transsion.antivideoMode";
 
-    private static final CaptureRequest.Key<int[]> KEY_MTK_3DNR =
-            new CaptureRequest.Key<>("com.mediatek.nrfeature.3dnrmode", int[].class);
+    private static final String KEY_TRANSSION_ENHANCE_IQ = "com.transsion.enhanceImageQuality";
+    private static final String KEY_MTK_HQ_YUV = "com.mediatek.control.capture.highQualityYuv";
+    private static final String KEY_MTK_3DNR = "com.mediatek.3dnrfeature.3dnrmode";
+    private static final String KEY_MTK_MFB = "com.mediatek.mfnrfeature.mfbmode";
+    private static final String KEY_MTK_HDR_MODE = "com.mediatek.hdrfeature.hdrMode";
+
+    private static final int QTI_EIS_MODE = 0x8008;
+
+    private static boolean loggedOnce = false;
+
+    private static CaptureRequest.Key<int[]> keyIntArr(String name) {
+        try {
+            return new CaptureRequest.Key<>(name, int[].class);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static CaptureRequest.Key<Integer> keyInt(String name) {
+        try {
+            return new CaptureRequest.Key<>(name, Integer.class);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static final CaptureRequest.Key<int[]> EIS_MODE_ARR = keyIntArr(KEY_MTK_EIS_MODE);
+    private static final CaptureRequest.Key<Integer> EIS_MODE_INT = keyInt(KEY_MTK_EIS_MODE);
+
+    private static final CaptureRequest.Key<int[]> PREVIEW_EIS_ARR = keyIntArr(KEY_MTK_PREVIEW_EIS);
+    private static final CaptureRequest.Key<Integer> PREVIEW_EIS_INT = keyInt(KEY_MTK_PREVIEW_EIS);
+
+    private static final CaptureRequest.Key<int[]> TRANSSION_EIQ_ARR = keyIntArr(KEY_TRANSSION_EIS_EIQ);
+    private static final CaptureRequest.Key<Integer> TRANSSION_EIQ_INT = keyInt(KEY_TRANSSION_EIS_EIQ);
+
+    private static final CaptureRequest.Key<int[]> ANTIVIDEO_ARR = keyIntArr(KEY_TRANSSION_ANTIVIDEO);
+    private static final CaptureRequest.Key<Integer> ANTIVIDEO_INT = keyInt(KEY_TRANSSION_ANTIVIDEO);
+
+    private static final CaptureRequest.Key<int[]> ENHANCE_IQ_ARR = keyIntArr(KEY_TRANSSION_ENHANCE_IQ);
+    private static final CaptureRequest.Key<Integer> ENHANCE_IQ_INT = keyInt(KEY_TRANSSION_ENHANCE_IQ);
+
+    private static final CaptureRequest.Key<int[]> HQ_YUV_ARR = keyIntArr(KEY_MTK_HQ_YUV);
+    private static final CaptureRequest.Key<Integer> HQ_YUV_INT = keyInt(KEY_MTK_HQ_YUV);
+
+    private static final CaptureRequest.Key<int[]> NR3D_ARR = keyIntArr(KEY_MTK_3DNR);
+    private static final CaptureRequest.Key<Integer> NR3D_INT = keyInt(KEY_MTK_3DNR);
+
+    private static final CaptureRequest.Key<int[]> MFB_ARR = keyIntArr(KEY_MTK_MFB);
+    private static final CaptureRequest.Key<Integer> MFB_INT = keyInt(KEY_MTK_MFB);
+
+    private static final CaptureRequest.Key<int[]> HDR_ARR = keyIntArr(KEY_MTK_HDR_MODE);
+    private static final CaptureRequest.Key<Integer> HDR_INT = keyInt(KEY_MTK_HDR_MODE);
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
+        if ("android".equals(lpparam.packageName)
+                || "com.android.systemui".equals(lpparam.packageName)) return;
+
+        // 1. Intercept SessionConfiguration (mSessionType == 0x8008 -> 0)
         try {
             XposedHelpers.findAndHookMethod(
-                    CaptureRequest.Builder.class,
-                    "build",
+                    "android.hardware.camera2.impl.CameraDeviceImpl",
+                    lpparam.classLoader,
+                    "createCaptureSession",
+                    SessionConfiguration.class,
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            CaptureRequest.Builder builder = (CaptureRequest.Builder) param.thisObject;
-                            if (builder == null) return;
-
-                            // 1. Standar Camera2 EIS
-                            safeSet(builder, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON);
-
-                            // 2. Vendor EIS MediaTek & Transsion
-                            safeSet(builder, KEY_MTK_EIS, new int[]{1});
-                            safeSet(builder, KEY_TRANS_ANTIVIDEO, new int[]{1});
-
-                            // 3. Denoise Hardware (3DNR + Transsion Denoise)
-                            safeSet(builder, KEY_MTK_3DNR, new int[]{1});
-                            safeSet(builder, KEY_TRANS_DENOISE, new int[]{1});
-
-                            // 4. Haluskan bintik semut & kurangi over-sharpening di video
-                            safeSet(builder, CaptureRequest.NOISE_REDUCTION_MODE,
-                                    CaptureRequest.NOISE_REDUCTION_MODE_FAST);
-                            safeSet(builder, CaptureRequest.EDGE_MODE,
-                                    CaptureRequest.EDGE_MODE_OFF);
+                            SessionConfiguration config = (SessionConfiguration) param.args[0];
+                            if (config != null && config.getSessionType() == QTI_EIS_MODE) {
+                                XposedHelpers.setIntField(config, "mSessionType", 0);
+                                XposedBridge.log(TAG + "Rewrote SessionConfiguration 0x8008 -> 0 in " + lpparam.packageName);
+                            }
                         }
                     }
             );
-            XposedBridge.log(TAG + "Hook aktif di: " + lpparam.packageName);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "Hook createCaptureSession(SessionConfiguration) failed: " + t.getMessage());
+        }
+
+        // 2. Fallback untuk API lama / configureStreamsChecked(List, List, int operatingMode, ...)
+        try {
+            XposedHelpers.findAndHookMethod(
+                    "android.hardware.camera2.impl.CameraDeviceImpl",
+                    lpparam.classLoader,
+                    "configureStreamsChecked",
+                    "android.hardware.camera2.params.InputConfiguration",
+                    List.class,
+                    int.class,
+                    CaptureRequest.class,
+                    long.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            int opMode = (int) param.args[2];
+                            if (opMode == QTI_EIS_MODE) {
+                                param.args[2] = 0;
+                                XposedBridge.log(TAG + "Rewrote configureStreamsChecked 0x8008 -> 0 in " + lpparam.packageName);
+                            }
+                        }
+                    }
+            );
+        } catch (Throwable ignored) {
+            // Signature berbeda pada beberapa versi ROM, cukup andalkan hook SessionConfiguration
+        }
+
+
+        try {
+            XposedHelpers.findAndHookMethod(
+                CaptureRequest.Builder.class,
+                "build",
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        CaptureRequest.Builder builder = (CaptureRequest.Builder) param.thisObject;
+                        if (builder == null) return;
+
+                        if (ENABLE_STD_HQ_FILTERS) {
+                            try {
+                                builder.set(
+                                    CaptureRequest.EDGE_MODE,
+                                    CaptureRequest.EDGE_MODE_HIGH_QUALITY
+                                );
+                            } catch (Throwable ignored) {}
+                            try {
+                                builder.set(
+                                    CaptureRequest.NOISE_REDUCTION_MODE,
+                                    CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                                );
+                            } catch (Throwable ignored) {}
+                        }
+
+                        if (ENABLE_EIS) {
+                            try {
+                                builder.set(
+                                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                                );
+                            } catch (Throwable ignored) {}
+
+                            setVendorTagSafe(builder, EIS_MODE_ARR, EIS_MODE_INT, KEY_MTK_EIS_MODE, 1);
+                            setVendorTagSafe(builder, PREVIEW_EIS_ARR, PREVIEW_EIS_INT, KEY_MTK_PREVIEW_EIS, 1);
+                            setVendorTagSafe(builder, TRANSSION_EIQ_ARR, TRANSSION_EIQ_INT, KEY_TRANSSION_EIS_EIQ, 1);
+                            setVendorTagSafe(builder, ANTIVIDEO_ARR, ANTIVIDEO_INT, KEY_TRANSSION_ANTIVIDEO, 1);
+                        }
+
+                        if (ENABLE_ISP_QUALITY) {
+                            setVendorTagSafe(builder, ENHANCE_IQ_ARR, ENHANCE_IQ_INT, KEY_TRANSSION_ENHANCE_IQ, 1);
+                            setVendorTagSafe(builder, HQ_YUV_ARR, HQ_YUV_INT, KEY_MTK_HQ_YUV, 1);
+                        }
+
+                        if (ENABLE_3DNR) {
+                            setVendorTagSafe(builder, NR3D_ARR, NR3D_INT, KEY_MTK_3DNR, 1);
+                        }
+
+                        if (ENABLE_MFB_MODE) {
+                            setVendorTagSafe(builder, MFB_ARR, MFB_INT, KEY_MTK_MFB, 1);
+                        }
+
+                        if (ENABLE_HDR_MODE) {
+                            setVendorTagSafe(builder, HDR_ARR, HDR_INT, KEY_MTK_HDR_MODE, 1);
+                        }
+
+                        if (!loggedOnce) {
+                            loggedOnce = true;
+                            XposedBridge.log(TAG + "Hook aktif di: " + lpparam.packageName +
+                                " (SDK " + Build.VERSION.SDK_INT + ")");
+                        }
+                    }
+                }
+            );
         } catch (Throwable t) {
             XposedBridge.log(TAG + "Gagal hook di " + lpparam.packageName + ": " + t.getMessage());
         }
     }
 
-    private <T> void safeSet(CaptureRequest.Builder builder, CaptureRequest.Key<T> key, T value) {
+    private static void setVendorTagSafe(
+            CaptureRequest.Builder builder,
+            CaptureRequest.Key<int[]> arrKey,
+            CaptureRequest.Key<Integer> intKey,
+            String name,
+            int value
+    ) {
         try {
-            builder.set(key, value);
+            if (arrKey != null) {
+                builder.set(arrKey, new int[]{value});
+                return;
+            }
+        } catch (Throwable ignored) {}
+
+        try {
+            if (intKey != null) {
+                builder.set(intKey, value);
+            }
         } catch (Throwable t) {
-            // Abaikan jika perangkat/sesi tertentu menolak key ini agar tidak FC
+            if (!loggedOnce) {
+                XposedBridge.log(TAG + "Gagal set " + name + ": " + t.getMessage());
+            }
         }
     }
 }
