@@ -14,15 +14,20 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class MainHook implements IXposedHookLoadPackage {
 
-    private static final String TAG = "[MtkCamOpt] ";
+    private static final String TAG = "[MtkCamOpt-v3] ";
 
-    // Sakelar fitur (ubah ke true/false sesuai hasil tes di HP)
+    // Sakelar fitur utama (aktif default)
     private static final boolean ENABLE_EIS = true;
     private static final boolean ENABLE_ISP_QUALITY = true;
     private static final boolean ENABLE_3DNR = true;
     private static final boolean ENABLE_STD_HQ_FILTERS = true;
 
-    // Fitur eksperimental (default false supaya aman dari crash/drop FPS)
+    // Workaround khusus XOS 17 Camera port (Infinix X6837 Android 17):
+    // Di hasil tes, layar hijau hilang begitu pipeline EIS/streaming aktif.
+    // Flag ini memaksa pipeline EIS/previeweis aktif pada semua request preview & video.
+    private static final boolean FORCE_XOS_STREAMING_FIX = true;
+
+    // Fitur eksperimental (default false supaya aman dari crash / green screen capture)
     private static final boolean ENABLE_HDR_MODE = false;
     private static final boolean ENABLE_MFB_MODE = false;
 
@@ -30,7 +35,6 @@ public class MainHook implements IXposedHookLoadPackage {
     private static final String KEY_MTK_EIS_MODE = "com.mediatek.eisfeature.eismode";
     private static final String KEY_MTK_PREVIEW_EIS = "com.mediatek.eisfeature.previeweis";
     private static final String KEY_TRANSSION_EIS_EIQ = "com.transsion.enableEisEiqMode";
-    private static final String KEY_TRANSSION_ANTIVIDEO = "com.transsion.antivideoMode";
 
     private static final String KEY_TRANSSION_ENHANCE_IQ = "com.transsion.enhanceImageQuality";
     private static final String KEY_MTK_HQ_YUV = "com.mediatek.control.capture.highQualityYuv";
@@ -38,6 +42,7 @@ public class MainHook implements IXposedHookLoadPackage {
     private static final String KEY_MTK_MFB = "com.mediatek.mfnrfeature.mfbmode";
     private static final String KEY_MTK_HDR_MODE = "com.mediatek.hdrfeature.hdrMode";
 
+    private static final String KEY_TRANSSION_ANTIVIDEO = "com.transsion.antivideoMode";
     private static final int QTI_EIS_MODE = 0x8008;
 
     private static boolean loggedOnce = false;
@@ -89,6 +94,11 @@ public class MainHook implements IXposedHookLoadPackage {
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if ("android".equals(lpparam.packageName)
                 || "com.android.systemui".equals(lpparam.packageName)) return;
+
+        final boolean isTranssionCam = lpparam.packageName != null
+            && (lpparam.packageName.contains("transsion")
+                || lpparam.packageName.contains("infinix")
+                || lpparam.packageName.contains("xos"));
 
         // 1. Intercept SessionConfiguration (mSessionType == 0x8008 -> 0)
         try {
@@ -149,7 +159,9 @@ public class MainHook implements IXposedHookLoadPackage {
                         CaptureRequest.Builder builder = (CaptureRequest.Builder) param.thisObject;
                         if (builder == null) return;
 
-                        if (ENABLE_STD_HQ_FILTERS) {
+                        // Untuk port XOS Camera, hindari paksa EDGE/NR jika memicu konflik stride YUV,
+                        // namun tetap aktifkan di GCam / Open Camera / Aperture.
+                        if (ENABLE_STD_HQ_FILTERS && !isTranssionCam) {
                             try {
                                 builder.set(
                                     CaptureRequest.EDGE_MODE,
@@ -164,7 +176,7 @@ public class MainHook implements IXposedHookLoadPackage {
                             } catch (Throwable ignored) {}
                         }
 
-                        if (ENABLE_EIS) {
+                        if (ENABLE_EIS || (FORCE_XOS_STREAMING_FIX && isTranssionCam)) {
                             try {
                                 builder.set(
                                     CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
@@ -178,7 +190,8 @@ public class MainHook implements IXposedHookLoadPackage {
                             setVendorTagSafe(builder, ANTIVIDEO_ARR, ANTIVIDEO_INT, KEY_TRANSSION_ANTIVIDEO, 1);
                         }
 
-                        if (ENABLE_ISP_QUALITY) {
+                        // Pada XOS Camera, jangan paksa highQualityYuv agar buffer ZSL tidak memicu layar hijau.
+                        if (ENABLE_ISP_QUALITY && !isTranssionCam) {
                             setVendorTagSafe(builder, ENHANCE_IQ_ARR, ENHANCE_IQ_INT, KEY_TRANSSION_ENHANCE_IQ, 1);
                             setVendorTagSafe(builder, HQ_YUV_ARR, HQ_YUV_INT, KEY_MTK_HQ_YUV, 1);
                         }
@@ -187,18 +200,19 @@ public class MainHook implements IXposedHookLoadPackage {
                             setVendorTagSafe(builder, NR3D_ARR, NR3D_INT, KEY_MTK_3DNR, 1);
                         }
 
-                        if (ENABLE_MFB_MODE) {
+                        if (ENABLE_MFB_MODE && !isTranssionCam) {
                             setVendorTagSafe(builder, MFB_ARR, MFB_INT, KEY_MTK_MFB, 1);
                         }
 
-                        if (ENABLE_HDR_MODE) {
+                        if (ENABLE_HDR_MODE && !isTranssionCam) {
                             setVendorTagSafe(builder, HDR_ARR, HDR_INT, KEY_MTK_HDR_MODE, 1);
                         }
 
                         if (!loggedOnce) {
                             loggedOnce = true;
                             XposedBridge.log(TAG + "Hook aktif di: " + lpparam.packageName +
-                                " (SDK " + Build.VERSION.SDK_INT + ")");
+                                " | transsionCam=" + isTranssionCam +
+                                " | SDK " + Build.VERSION.SDK_INT);
                         }
                     }
                 }
